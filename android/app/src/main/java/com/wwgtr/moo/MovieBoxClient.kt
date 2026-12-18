@@ -193,7 +193,8 @@ class MovieBoxClient {
             cover = extractImage(o.pick("cover", "poster", "image")),
             year = o.pick("year", "releaseDate")?.primContent()?.take(4),
             rating = o.pick("imdbRatingValue", "rating")?.primContent(),
-            description = o.pick("description")?.primContent()
+            description = o.pick("description")?.primContent(),
+            genre = o.pick("genre", "genres")?.primContent()
         )
     }
 
@@ -206,6 +207,42 @@ class MovieBoxClient {
         collectSubjects(resp) { toItem(it)?.let { s -> found.putIfAbsent(s.subjectId, s) } }
         OperationLog.add(LogLevel.INFO, "home: ${found.size} titles", "")
         return found.values.take(180)
+    }
+
+    /** Full details for the details screen: synopsis, genre, cast, related. Best-effort shapes. */
+    suspend fun getDetails(item: SearchItem): DetailsInfo {
+        val resp = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=${enc(item.subjectId)}", null)
+        val d = resp.obj("data") ?: resp
+        val genre = d.pick("genre", "genres")?.primContent()
+        val duration = d.pick("duration", "durationText", "runtime")?.primContent()?.ifBlank { null }
+        val desc = (d.pick("description", "intro", "summary")?.primContent()?.ifBlank { null }) ?: item.description
+        val backdrop = extractImage(d.pick("cover", "backdrop", "banner", "stills")) ?: item.cover
+
+        // cast: find an array of {name/stageName/actorName + avatar/cover/image}
+        val cast = ArrayList<CastMember>()
+        collectCast(d) { cast.add(it) }
+
+        // related: any subject objects in the response other than this one
+        val related = LinkedHashMap<String, SearchItem>()
+        collectSubjects(d) { toItem(it)?.let { s -> if (s.subjectId != item.subjectId) related.putIfAbsent(s.subjectId, s) } }
+
+        OperationLog.add(LogLevel.INFO, "details: ${item.title}",
+            "genre=$genre dur=$duration cast=${cast.size} related=${related.size}")
+        return DetailsInfo(item, backdrop, duration, genre, desc, cast.distinctBy { it.name }.take(12), related.values.take(12))
+    }
+
+    private fun collectCast(el: JsonElement, out: (CastMember) -> Unit) {
+        when (el) {
+            is JsonObject -> {
+                val name = el.pick("stageName", "actorName", "name", "nickName")?.primContent()
+                val looksLikeCast = name != null && (el.containsKey("avatar") || el.containsKey("staffId") ||
+                    el.containsKey("character") || el.containsKey("role") || el.containsKey("actorId"))
+                if (looksLikeCast && name != null) out(CastMember(name, extractImage(el.pick("avatar", "cover", "image", "photo"))))
+                el.values.forEach { collectCast(it, out) }
+            }
+            is JsonArray -> el.forEach { collectCast(it, out) }
+            else -> {}
+        }
     }
 
     /** season-info -> list of seasons with their episode numbers (best-effort). */
