@@ -26,7 +26,7 @@ class MovieBoxClient {
             "https://api6sg.aoneroom.com",
             "https://api.inmoviebox.com"
         )
-        private val RETRY_STATUS = setOf(406, 407, 429, 500, 502, 503, 504)
+        private val RETRY_STATUS = setOf(406, 407, 429, 490, 500, 502, 503, 504)
         const val STREAM_REFERER = "https://sportslive.wine"
         private val JSON_MEDIA = "application/json".toMediaType()
     }
@@ -35,6 +35,13 @@ class MovieBoxClient {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false)
+        // OkHttp throws on a 407 response when no proxy is set; rewrite it so we can
+        // read the body and log it instead of crashing the request.
+        .addNetworkInterceptor { chain ->
+            val resp = chain.proceed(chain.request())
+            if (resp.code == 407) resp.newBuilder().code(490).header("X-Orig-407", "1").build()
+            else resp
+        }
         .build()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -48,13 +55,23 @@ class MovieBoxClient {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
+    private var profileLogged = false
     private suspend fun ensureSession(): String {
         token?.let { return it }
+        if (!profileLogged) {
+            profileLogged = true
+            OperationLog.add(LogLevel.INFO, "device profile", "UA: $userAgent\nX-Forwarded-For: $spoofedIp")
+        }
+        OperationLog.add(LogLevel.INFO, "visitor-login…", "")
         val resp = requestHosts("POST", "/wefeed-mobile-bff/user-api/visitor-login", "{}", null)
         val t = resp.pick("token")?.jsonPrimitive?.contentOrNull
             ?: resp.obj("data")?.pick("token")?.jsonPrimitive?.contentOrNull
-        require(!t.isNullOrBlank()) { "visitor-login returned no token" }
+        if (t.isNullOrBlank()) {
+            OperationLog.add(LogLevel.ERROR, "no token in visitor-login response", "")
+            throw Exception("visitor-login returned no token")
+        }
         token = t
+        OperationLog.add(LogLevel.INFO, "session ok", "token: ${t.take(12)}…")
         return t
     }
 
@@ -77,37 +94,62 @@ class MovieBoxClient {
     ): JsonObject = withContext(Dispatchers.IO) {
         var lastErr: Exception? = null
         val start = activeIdx
+        val pathOnly = pathAndQuery.substringBefore('?')
         for (i in HOST_POOL.indices) {
             val idx = (start + i) % HOST_POOL.size
-            val url = HOST_POOL[idx] + pathAndQuery
+            val host = HOST_POOL[idx]
+            val url = host + pathAndQuery
             val headers = Signing.buildSignedHeaders(method, url, body, authToken, userAgent, clientInfo, spoofedIp)
             val rb = Request.Builder().url(url)
             for ((k, v) in headers) rb.header(k, v)
             if (method == "POST") rb.post((body ?: "").toRequestBody(JSON_MEDIA)) else rb.get()
+            val t0 = System.currentTimeMillis()
+            OperationLog.add(LogLevel.REQ, "$method $pathOnly", "host: ${host.removePrefix("https://")}" +
+                (if (authToken != null) "  (auth)" else "  (no-auth)"))
             try {
                 http.newCall(rb.build()).execute().use { resp ->
                     val code = resp.code
+                    val was407 = resp.header("X-Orig-407") != null
+                    val ms = System.currentTimeMillis() - t0
+                    val text = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                    val codeShown = if (was407) "407" else code.toString()
                     if (code in 300..399 || code in RETRY_STATUS) {
                         activeIdx = (idx + 1) % HOST_POOL.size
+                        OperationLog.add(LogLevel.WARN, "← $codeShown ${host.removePrefix("https://")} (${ms}ms, retry)",
+                            snippet(text))
                         lastErr = ApiStatusException(code)
                         return@use
                     }
-                    if (code == 401 || code == 403) throw ApiStatusException(code)
-                    val text = resp.body?.string().orEmpty()
+                    if (code == 401 || code == 403) {
+                        OperationLog.add(LogLevel.WARN, "← $code ${host.removePrefix("https://")} (auth)", snippet(text))
+                        throw ApiStatusException(code)
+                    }
                     activeIdx = idx
                     val parsed = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
-                        ?: throw Exception("bad JSON from $url")
+                    if (parsed == null) {
+                        OperationLog.add(LogLevel.ERROR, "← $code bad JSON ${host.removePrefix("https://")} (${ms}ms)", snippet(text))
+                        lastErr = Exception("bad JSON from $host")
+                        return@use
+                    }
+                    val apiCode = parsed["code"]?.let { (it as? JsonPrimitive)?.content } ?: "?"
+                    OperationLog.add(LogLevel.RESP, "← $code ${host.removePrefix("https://")} (${ms}ms, api code=$apiCode)",
+                        snippet(text))
                     return@withContext parsed
                 }
             } catch (e: ApiStatusException) {
                 if (e.code == 401 || e.code == 403) throw e
                 lastErr = e
             } catch (e: Exception) {
+                OperationLog.add(LogLevel.ERROR, "✗ ${host.removePrefix("https://")}", "${e.javaClass.simpleName}: ${e.message}")
                 lastErr = e
             }
         }
+        OperationLog.add(LogLevel.ERROR, "all hosts failed: $pathOnly", lastErr?.message ?: "")
         throw lastErr ?: Exception("all hosts failed")
     }
+
+    private fun snippet(text: String): String =
+        if (text.length > 600) text.take(600) + "…(${text.length} bytes)" else text
 
     // --- public API ---
 
@@ -115,10 +157,15 @@ class MovieBoxClient {
         val payload = buildJsonObject {
             put("keyword", query); put("page", page); put("perPage", 15); put("subjectType", 0)
         }.toString()
+        OperationLog.add(LogLevel.INFO, "search: \"$query\"", "")
         val resp = request("POST", "/wefeed-mobile-bff/subject-api/search/v2", payload)
         val data = resp.obj("data") ?: resp
         val arr = data.arr("items") ?: data.arr("results") ?: data.arr("subjects") ?: data.arr("list")
-        ?: return emptyList()
+        if (arr == null) {
+            OperationLog.add(LogLevel.WARN, "search: no items array", "data keys: ${data.keys.joinToString()}")
+            return emptyList()
+        }
+        OperationLog.add(LogLevel.INFO, "search: ${arr.size} items", "")
         return arr.mapNotNull { it as? JsonObject }.mapNotNull { o ->
             val id = o.pick("subjectId", "id")?.primContent() ?: return@mapNotNull null
             SearchItem(

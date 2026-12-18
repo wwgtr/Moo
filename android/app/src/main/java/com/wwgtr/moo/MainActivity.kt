@@ -7,13 +7,19 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,9 +58,19 @@ private fun MooTheme(content: @Composable () -> Unit) {
 private fun MooApp(vm: MooViewModel = viewModel()) {
     val ui by vm.ui.collectAsState()
     val ctx = LocalContext.current
+    var showLog by remember { mutableStateOf(false) }
+
+    if (showLog) { LogScreen(onBack = { showLog = false }); return }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Moo", fontWeight = FontWeight.Bold) }) }
+        topBar = { TopAppBar(
+            title = { Text("Moo", fontWeight = FontWeight.Bold) },
+            actions = {
+                IconButton(onClick = { showLog = true }) {
+                    Icon(Icons.Default.Article, contentDescription = "السجل")
+                }
+            }
+        ) }
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 12.dp)) {
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -139,6 +155,52 @@ private fun MooApp(vm: MooViewModel = viewModel()) {
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LogScreen(onBack: () -> Unit) {
+    val entries by OperationLog.entries.collectAsState()
+    val ctx = LocalContext.current
+    Scaffold(
+        topBar = { TopAppBar(
+            title = { Text("سجل التتبّع (${entries.size})") },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "رجوع") } },
+            actions = {
+                TextButton(onClick = {
+                    ctx.startActivity(Intent.createChooser(OperationLog.exportIntent(ctx), "مشاركة السجل"))
+                }) { Text("مشاركة") }
+                TextButton(onClick = { OperationLog.clear() }) { Text("مسح") }
+            }
+        ) }
+    ) { pad ->
+        LazyColumn(
+            Modifier.padding(pad).fillMaxSize().padding(horizontal = 10.dp),
+            reverseLayout = true,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
+        ) {
+            items(entries.reversed()) { e ->
+                val color = when (e.level) {
+                    LogLevel.ERROR -> Color(0xFFFF8A80)
+                    LogLevel.WARN -> Color(0xFFFFD180)
+                    LogLevel.REQ -> Color(0xFF9AD0FF)
+                    LogLevel.RESP -> Color(0xFF7BE0C0)
+                    LogLevel.INFO -> MaterialTheme.colorScheme.onSurface
+                }
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                        Text("${e.timeStr()} · ${e.level}", fontSize = androidx.compose.ui.unit.TextUnit.Unspecified,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(e.title, color = color, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                        if (e.detail.isNotBlank())
+                            Text(e.detail, fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
     }
 }
 
