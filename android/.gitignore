@@ -1,0 +1,8 @@
+.gradle/
+build/
+app/build/
+dist/
+*.iml
+.idea/
+local.properties
+# keystore.jks and gradle-wrapper.jar are intentionally committed.
