@@ -38,7 +38,9 @@ class MovieBoxClient {
         .build()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val (userAgent, clientInfo) = Signing.generateClientInfoAndUa()
+    private val profile = Signing.generateClientInfoAndUa()
+    private val userAgent = profile.first
+    private val clientInfo = profile.second
     private val spoofedIp = Signing.randomSpoofedIp()
 
     @Volatile private var token: String? = null
