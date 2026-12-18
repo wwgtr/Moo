@@ -123,6 +123,27 @@ private fun MooApp(vm: MooViewModel = viewModel()) {
         )
     }
 
+    // episode picker (TV)
+    ui.episodePicker?.let { item ->
+        var season by remember(item.subjectId) { mutableStateOf(1) }
+        var episode by remember(item.subjectId) { mutableStateOf(1) }
+        AlertDialog(
+            onDismissRequest = { vm.cancelEpisodePicker() },
+            confirmButton = { TextButton(onClick = { vm.resolveEpisode(item, season, episode) }) { Text("تشغيل") } },
+            dismissButton = { TextButton(onClick = { vm.cancelEpisodePicker() }) { Text("إلغاء") } },
+            title = { Text(item.title, maxLines = 2) },
+            text = {
+                Column {
+                    Text("هذا مسلسل — اختر الموسم والحلقة", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(12.dp))
+                    NumberStepper("الموسم", season) { season = it }
+                    Spacer(Modifier.height(8.dp))
+                    NumberStepper("الحلقة", episode) { episode = it }
+                }
+            }
+        )
+    }
+
     // quality picker
     ui.playReady?.let { r ->
         AlertDialog(
@@ -201,6 +222,16 @@ private fun LogScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NumberStepper(label: String, value: Int, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = { if (value > 1) onChange(value - 1) }) { Text("−") }
+        Text("$value", modifier = Modifier.padding(horizontal = 16.dp), fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = { onChange(value + 1) }) { Text("+") }
     }
 }
 

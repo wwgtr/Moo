@@ -56,11 +56,28 @@ class PlayerActivity : ComponentActivity() {
             .setSubtitleConfigurations(subConfigs)
             .build()
 
+        exo.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                OperationLog.add(LogLevel.ERROR, "player error: ${error.errorCodeName}",
+                    "${error.message}\nstream: ${stream.resolutionLabel} ${if (stream.isDash) "DASH" else "direct"}\nurl: ${stream.url.take(120)}")
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                val s = when (state) {
+                    androidx.media3.common.Player.STATE_BUFFERING -> "buffering"
+                    androidx.media3.common.Player.STATE_READY -> "ready (playing)"
+                    androidx.media3.common.Player.STATE_ENDED -> "ended"
+                    else -> "idle"
+                }
+                OperationLog.add(LogLevel.INFO, "player: $s", "")
+            }
+        })
+
         view.player = exo
         exo.setMediaItem(item)
         exo.prepare()
         exo.playWhenReady = true
         player = exo
+        OperationLog.add(LogLevel.INFO, "player start", "${resolved.title} · ${stream.resolutionLabel} · ${resolved.subtitles.size} subs")
     }
 
     private fun guessSubMime(url: String): String {

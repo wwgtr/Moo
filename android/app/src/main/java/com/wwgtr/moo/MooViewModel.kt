@@ -13,6 +13,7 @@ data class MooUi(
     val results: List<SearchItem> = emptyList(),
     val error: String? = null,
     val resolving: SearchItem? = null,       // item currently being resolved
+    val episodePicker: SearchItem? = null,   // TV item awaiting season/episode choice
     val playReady: PlayResolved? = null      // when set, UI shows quality sheet
 )
 
@@ -36,12 +37,23 @@ class MooViewModel : ViewModel() {
     }
 
     fun resolve(item: SearchItem) {
+        if (item.isTv) { _ui.value = _ui.value.copy(episodePicker = item, error = null); return }
+        doResolve(item, 0, 0)
+    }
+
+    fun resolveEpisode(item: SearchItem, season: Int, episode: Int) {
+        _ui.value = _ui.value.copy(episodePicker = null)
+        doResolve(item, season, episode)
+    }
+
+    private fun doResolve(item: SearchItem, season: Int, episode: Int) {
         _ui.value = _ui.value.copy(resolving = item, error = null)
         viewModelScope.launch {
-            runCatching { client.resolvePlay(item) }
+            runCatching { client.resolvePlay(item, season, episode) }
                 .onSuccess { r ->
                     if (r.streams.isEmpty())
-                        _ui.value = _ui.value.copy(resolving = null, error = "ما حصّلت رابط تشغيل لهذا العنوان")
+                        _ui.value = _ui.value.copy(resolving = null,
+                            error = if (item.isTv) "ما حصّل رابط للموسم/الحلقة — جرّب رقم ثاني" else "ما حصّلت رابط تشغيل لهذا العنوان")
                     else
                         _ui.value = _ui.value.copy(resolving = null, playReady = r)
                 }
@@ -49,6 +61,7 @@ class MooViewModel : ViewModel() {
         }
     }
 
+    fun cancelEpisodePicker() { _ui.value = _ui.value.copy(episodePicker = null) }
     fun clearPlay() { _ui.value = _ui.value.copy(playReady = null) }
     fun clearError() { _ui.value = _ui.value.copy(error = null) }
 }
