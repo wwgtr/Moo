@@ -27,6 +27,8 @@ data class SubtitleTrack(
     val label: String
 )
 
+data class SeasonInfo(val season: Int, val episodes: List<Int>)
+
 data class PlayResolved(
     val title: String,
     val streams: List<StreamOption>,

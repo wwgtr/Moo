@@ -181,17 +181,72 @@ class MovieBoxClient {
             return emptyList()
         }
         OperationLog.add(LogLevel.INFO, "search: ${subjects.size} titles", "")
-        return subjects.mapNotNull { o ->
-            val id = o.pick("subjectId", "id")?.primContent() ?: return@mapNotNull null
-            SearchItem(
-                subjectId = id,
-                subjectType = o.pick("subjectType", "stype")?.primContent()?.toIntOrNull() ?: 1,
-                title = o.pick("title", "name")?.primContent() ?: "Untitled",
-                cover = extractImage(o.pick("cover", "poster", "image")),
-                year = o.pick("year", "releaseDate")?.primContent()?.take(4),
-                rating = o.pick("imdbRatingValue", "rating")?.primContent(),
-                description = o.pick("description")?.primContent()
-            )
+        return subjects.mapNotNull { toItem(it) }.distinctBy { it.subjectId }
+    }
+
+    private fun toItem(o: JsonObject): SearchItem? {
+        val id = o.pick("subjectId", "id")?.primContent() ?: return null
+        return SearchItem(
+            subjectId = id,
+            subjectType = o.pick("subjectType", "stype")?.primContent()?.toIntOrNull() ?: 1,
+            title = o.pick("title", "name")?.primContent() ?: "Untitled",
+            cover = extractImage(o.pick("cover", "poster", "image")),
+            year = o.pick("year", "releaseDate")?.primContent()?.take(4),
+            rating = o.pick("imdbRatingValue", "rating")?.primContent(),
+            description = o.pick("description")?.primContent()
+        )
+    }
+
+    /** Home feed ("شاهد اليوم") via tab-operating. Shape varies, so we recursively
+     *  collect every subject object we can find. */
+    suspend fun home(): List<SearchItem> {
+        OperationLog.add(LogLevel.INFO, "home (tab-operating)…", "")
+        val resp = request("GET", "/wefeed-mobile-bff/tab-operating?page=1&tabId=&version=", null)
+        val found = LinkedHashMap<String, SearchItem>()
+        collectSubjects(resp) { toItem(it)?.let { s -> found.putIfAbsent(s.subjectId, s) } }
+        OperationLog.add(LogLevel.INFO, "home: ${found.size} titles", "")
+        return found.values.toList()
+    }
+
+    /** season-info -> list of seasons with their episode numbers (best-effort). */
+    suspend fun seasons(subjectId: String): List<SeasonInfo> {
+        val path = "/wefeed-mobile-bff/subject-api/season-info?subjectId=${enc(subjectId)}"
+        val resp = request("GET", path, null)
+        val bySeason = sortedMapOf<Int, MutableSet<Int>>()
+        collectSeasonEpisodes(resp) { se, ep -> bySeason.getOrPut(se) { sortedSetOf() }.add(ep) }
+        val list = bySeason.map { (se, eps) -> SeasonInfo(se, eps.toList()) }
+        OperationLog.add(LogLevel.INFO, "seasons: ${list.size} seasons", list.joinToString { "s${it.season}:${it.episodes.size}ep" })
+        return list
+    }
+
+    // recursively walk JSON collecting subject-like objects
+    private fun collectSubjects(el: JsonElement, out: (JsonObject) -> Unit) {
+        when (el) {
+            is JsonObject -> {
+                if (el.containsKey("subjectId") && (el.containsKey("title") || el.containsKey("name"))) out(el)
+                el.values.forEach { collectSubjects(it, out) }
+            }
+            is JsonArray -> el.forEach { collectSubjects(it, out) }
+            else -> {}
+        }
+    }
+
+    // recursively collect (season, episode) pairs
+    private fun collectSeasonEpisodes(el: JsonElement, out: (Int, Int) -> Unit) {
+        when (el) {
+            is JsonObject -> {
+                val se = el.pick("se", "season", "seasonNum")?.primContent()?.toIntOrNull()
+                val ep = el.pick("ep", "episode", "episodeNum")?.primContent()?.toIntOrNull()
+                if (se != null && ep != null) out(se, ep)
+                // season with maxEp/allEp count
+                if (se != null && ep == null) {
+                    val maxEp = el.pick("maxEp", "allEp", "episodeCount", "total", "epCount")?.primContent()?.toIntOrNull()
+                    if (maxEp != null && maxEp > 0) for (i in 1..maxEp) out(se, i)
+                }
+                el.values.forEach { collectSeasonEpisodes(it, out) }
+            }
+            is JsonArray -> el.forEach { collectSeasonEpisodes(it, out) }
+            else -> {}
         }
     }
 
