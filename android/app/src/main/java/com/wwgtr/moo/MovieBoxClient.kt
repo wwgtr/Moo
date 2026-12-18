@@ -162,24 +162,44 @@ class MovieBoxClient {
         OperationLog.add(LogLevel.INFO, "search: \"$query\"", "")
         val resp = request("POST", "/wefeed-mobile-bff/subject-api/search/v2", payload)
         val data = resp.obj("data") ?: resp
-        val arr = data.arr("items") ?: data.arr("results") ?: data.arr("subjects") ?: data.arr("list")
-        if (arr == null) {
-            OperationLog.add(LogLevel.WARN, "search: no items array", "data keys: ${data.keys.joinToString()}")
+
+        // Response shape: data.results[] -> each topic has subjects[]. Flatten them.
+        val subjects = ArrayList<JsonObject>()
+        data.arr("results")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val subs = o.arr("subjects")
+            if (subs != null) subs.forEach { s -> (s as? JsonObject)?.let { subjects.add(it) } }
+            else if (o.containsKey("subjectId")) subjects.add(o)
+        }
+        if (subjects.isEmpty()) {
+            (data.arr("items") ?: data.arr("subjects") ?: data.arr("list"))?.forEach { s ->
+                (s as? JsonObject)?.let { subjects.add(it) }
+            }
+        }
+        if (subjects.isEmpty()) {
+            OperationLog.add(LogLevel.WARN, "search: no subjects parsed", "data keys: ${data.keys.joinToString()}")
             return emptyList()
         }
-        OperationLog.add(LogLevel.INFO, "search: ${arr.size} items", "")
-        return arr.mapNotNull { it as? JsonObject }.mapNotNull { o ->
+        OperationLog.add(LogLevel.INFO, "search: ${subjects.size} titles", "")
+        return subjects.mapNotNull { o ->
             val id = o.pick("subjectId", "id")?.primContent() ?: return@mapNotNull null
             SearchItem(
                 subjectId = id,
                 subjectType = o.pick("subjectType", "stype")?.primContent()?.toIntOrNull() ?: 1,
                 title = o.pick("title", "name")?.primContent() ?: "Untitled",
-                cover = o.pick("cover", "poster", "image")?.primContent()?.deepImage(),
-                year = o.pick("year", "releaseDate")?.primContent(),
+                cover = extractImage(o.pick("cover", "poster", "image")),
+                year = o.pick("year", "releaseDate")?.primContent()?.take(4),
                 rating = o.pick("imdbRatingValue", "rating")?.primContent(),
                 description = o.pick("description")?.primContent()
             )
         }
+    }
+
+    // cover can be a plain URL string or an object {url, width, ...}
+    private fun extractImage(el: JsonElement?): String? = when (el) {
+        is JsonObject -> el["url"]?.primContent()
+        is JsonPrimitive -> el.contentOrNull
+        else -> null
     }
 
     suspend fun resolvePlay(item: SearchItem, season: Int = 0, episode: Int = 0): PlayResolved {
@@ -240,4 +260,3 @@ private fun JsonObject.pick(vararg keys: String): JsonElement? {
 private fun JsonObject.obj(key: String): JsonObject? = (this[key] as? JsonObject)
 private fun JsonObject.arr(key: String): JsonArray? = (this[key] as? JsonArray)
 private fun JsonElement.primContent(): String? = (this as? JsonPrimitive)?.contentOrNull
-private fun String.deepImage(): String = this
