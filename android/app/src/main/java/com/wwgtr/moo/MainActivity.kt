@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -176,6 +177,7 @@ private fun HomeScreen(ui: MooUi, vm: MooViewModel) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeroCarousel(items: List<SearchItem>, onPlay: (SearchItem) -> Unit, onInfo: (SearchItem) -> Unit) {
     if (items.isEmpty()) return
