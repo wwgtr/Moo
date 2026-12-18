@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -83,11 +84,37 @@ class MainActivity : ComponentActivity() {
 private fun MooApp(vm: MooViewModel = viewModel()) {
     val ui by vm.ui.collectAsState()
     val ctx = LocalContext.current
+    val activity = ctx as? android.app.Activity
     var showLog by remember { mutableStateOf(false) }
+    var showSubs by remember { mutableStateOf(false) }
+    var confirmExit by remember { mutableStateOf(false) }
+
+    // refresh "continue watching" when returning to the app
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) vm.refreshContinue()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = true) {
+        when {
+            showLog -> showLog = false
+            showSubs -> showSubs = false
+            ui.episodePicker != null -> vm.cancelEpisodePicker()
+            ui.details != null -> vm.closeDetails()
+            ui.tab != Tab.HOME -> vm.selectTab(Tab.HOME)
+            else -> confirmExit = true
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         when {
             showLog -> LogScreen { showLog = false }
+            showSubs -> SubtitleSettingsScreen(ui.subStyle, { vm.updateSubStyle(it) }) { showSubs = false }
+            ui.episodePicker != null -> SeasonsScreen(ui.episodePicker!!, ui, vm)
             ui.details != null -> DetailsScreen(ui.details!!, ui, vm)
             else -> Scaffold(
                 containerColor = Bg,
@@ -98,24 +125,26 @@ private fun MooApp(vm: MooViewModel = viewModel()) {
                         Tab.HOME -> HomeScreen(ui, vm)
                         Tab.SEARCH -> SearchScreen(ui, vm)
                         Tab.MYLIST -> MyListScreen(ui, vm)
-                        Tab.ACCOUNT -> AccountScreen(onOpenLog = { showLog = true })
+                        Tab.ACCOUNT -> AccountScreen(onOpenLog = { showLog = true }, onOpenSubs = { showSubs = true })
                     }
                 }
             }
         }
 
         if (ui.resolving != null) {
-            AlertDialog(onDismissRequest = {}, confirmButton = {},
-                containerColor = Card,
+            AlertDialog(onDismissRequest = {}, confirmButton = {}, containerColor = Card,
                 title = { Text("جارٍ التحضير…") },
                 text = { Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(12.dp)); Text(ui.resolving!!.title, maxLines = 2)
                 } })
         }
-        ui.episodePicker?.let { EpisodePickerDialog(it, ui, vm) }
-        ui.error?.let { err ->
-            LaunchedEffect(err) { }
+        if (confirmExit) {
+            AlertDialog(onDismissRequest = { confirmExit = false }, containerColor = Card,
+                title = { Text("الخروج من التطبيق") },
+                text = { Text("تريد تطلع من موفي؟") },
+                confirmButton = { TextButton(onClick = { activity?.finish() }) { Text("خروج") } },
+                dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("إلغاء") } })
         }
     }
 
@@ -170,6 +199,11 @@ private fun HomeScreen(ui: MooUi, vm: MooViewModel) {
         }
         if (home.isNotEmpty()) {
             item { HeroCarousel(home.take(5), onPlay = { vm.play(it) }, onInfo = { vm.openDetails(it) }) }
+        }
+        if (ui.continueWatching.isNotEmpty()) {
+            item { ContinueRow(ui.continueWatching, onResume = { vm.resumeEntry(it) }) }
+        }
+        if (home.isNotEmpty()) {
             item { PosterRow("الأكثر مشاهدة", home.drop(5).take(14), vm) }
             item { PosterRow("لك", home.drop(19).take(14), vm) }
             item { Spacer(Modifier.height(12.dp)) }
@@ -223,6 +257,31 @@ private fun PosterRow(title: String, items: List<SearchItem>, vm: MooViewModel) 
         SectionHeader(title) {}
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(items, key = { it.subjectId }) { PosterCard(it, Modifier.width(130.dp)) { vm.openDetails(it) } }
+        }
+    }
+}
+
+@Composable
+private fun ContinueRow(entries: List<WatchEntry>, onResume: (WatchEntry) -> Unit) {
+    Column(Modifier.padding(top = 16.dp)) {
+        SectionHeader("أكمل المشاهدة", null)
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(entries, key = { it.subjectId + it.se + it.ep }) { e ->
+                Column(Modifier.width(180.dp).clickable { onResume(e) }) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1.55f).clip(RoundedCornerShape(12.dp)).background(Card)) {
+                        if (!e.cover.isNullOrBlank())
+                            AsyncImage(model = e.cover, contentDescription = e.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xCC000000))))
+                        Box(Modifier.align(Alignment.Center).size(44.dp).clip(CircleShape).background(Color(0x99000000)), Alignment.Center) {
+                            Icon(Icons.Default.PlayArrow, null, tint = Color.White)
+                        }
+                        if (e.progress > 0f)
+                            LinearProgressIndicator(progress = e.progress, color = Purple, trackColor = Color(0x55FFFFFF),
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp))
+                    }
+                    Text(e.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
         }
     }
 }
@@ -314,7 +373,7 @@ private fun MyListScreen(ui: MooUi, vm: MooViewModel) {
 
 /* ---------------- Account ---------------- */
 @Composable
-private fun AccountScreen(onOpenLog: () -> Unit) {
+private fun AccountScreen(onOpenLog: () -> Unit, onOpenSubs: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("حسابي", fontWeight = FontWeight.Bold, fontSize = 24.sp, modifier = Modifier.padding(bottom = 20.dp))
         Box(Modifier.size(90.dp).clip(CircleShape).background(Card), Alignment.Center) {
@@ -323,6 +382,11 @@ private fun AccountScreen(onOpenLog: () -> Unit) {
         Spacer(Modifier.height(10.dp))
         Text("مستخدم Moo", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Spacer(Modifier.height(24.dp))
+        ListItem(headlineContent = { Text("إعدادات الترجمة") },
+            leadingContent = { Icon(Icons.Default.Subtitles, null) },
+            colors = ListItemDefaults.colors(containerColor = Card),
+            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onOpenSubs() })
+        Spacer(Modifier.height(8.dp))
         ListItem(headlineContent = { Text("سجل التتبّع") },
             leadingContent = { Icon(Icons.Default.Article, null) },
             colors = ListItemDefaults.colors(containerColor = Card),
@@ -404,60 +468,141 @@ private fun RoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, tin
     }
 }
 
-/* ---------------- Episode picker ---------------- */
-@OptIn(ExperimentalLayoutApi::class)
+/* ---------------- Seasons / Episodes (full page) ---------------- */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun EpisodePickerDialog(item: SearchItem, ui: MooUi, vm: MooViewModel) {
+private fun SeasonsScreen(item: SearchItem, ui: MooUi, vm: MooViewModel) {
     var season by remember(item.subjectId) { mutableStateOf(1) }
-    AlertDialog(
-        onDismissRequest = { vm.cancelEpisodePicker() }, confirmButton = {},
-        containerColor = Card,
-        dismissButton = { TextButton(onClick = { vm.cancelEpisodePicker() }) { Text("إغلاق") } },
-        title = { Text(item.title, maxLines = 2) },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp)) {
-                when {
-                    ui.episodeLoading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp)); Text("جارٍ جلب المواسم…") }
-                    ui.episodeSeasons.isNotEmpty() -> {
-                        val seasons = ui.episodeSeasons
-                        val cur = seasons.firstOrNull { it.season == season } ?: seasons.first()
-                        if (seasons.size > 1) {
-                            Text("المواسم", fontWeight = FontWeight.Bold, color = Amber)
-                            Spacer(Modifier.height(6.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                seasons.forEach { s -> FilterChip(selected = s.season == cur.season,
-                                    onClick = { season = s.season }, label = { Text("موسم ${s.season}") }) }
-                            }
-                            Spacer(Modifier.height(14.dp))
+    Scaffold(containerColor = Bg, topBar = {
+        TopAppBar(
+            title = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            navigationIcon = { IconButton(onClick = { vm.cancelEpisodePicker() }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, "رجوع") } },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Surface1)
+        )
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            when {
+                ui.episodeLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(); Spacer(Modifier.height(10.dp)); Text("جارٍ جلب المواسم…", color = TextSec)
+                    }
+                }
+                ui.episodeSeasons.isNotEmpty() -> {
+                    val seasons = ui.episodeSeasons
+                    val cur = seasons.firstOrNull { it.season == season } ?: seasons.first()
+                    // seasons at top
+                    LazyRow(contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(seasons) { s ->
+                            FilterChip(selected = s.season == cur.season, onClick = { season = s.season },
+                                label = { Text("الموسم ${s.season}") },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Purple, selectedLabelColor = Color.White))
                         }
-                        Text("الحلقات · ${cur.episodes.size}", fontWeight = FontWeight.Bold, color = Amber)
-                        Spacer(Modifier.height(8.dp))
-                        LazyVerticalGrid(columns = GridCells.Adaptive(54.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.heightIn(max = 320.dp)) {
-                            items(cur.episodes) { ep ->
-                                FilledTonalButton(onClick = { vm.resolveEpisode(item, cur.season, ep) },
-                                    shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier.height(48.dp)) { Text("$ep", fontWeight = FontWeight.Bold) }
+                    }
+                    Text("الحلقات · ${cur.episodes.size}", fontWeight = FontWeight.Bold, color = Amber,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    LazyVerticalGrid(columns = GridCells.Adaptive(64.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(16.dp), modifier = Modifier.fillMaxSize()) {
+                        items(cur.episodes) { ep ->
+                            Button(onClick = { vm.resolveEpisode(item, cur.season, ep) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Card),
+                                shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.height(56.dp)) {
+                                Text("$ep", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             }
                         }
                     }
-                    else -> {
+                }
+                else -> {
+                    Column(Modifier.padding(16.dp)) {
                         var ep by remember(item.subjectId) { mutableStateOf(1) }
                         Text("اختر الموسم والحلقة", color = TextSec)
-                        Spacer(Modifier.height(10.dp))
-                        NumberStepper("الموسم", season) { season = it }
-                        Spacer(Modifier.height(8.dp))
-                        NumberStepper("الحلقة", ep) { ep = it }
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = { vm.resolveEpisode(item, season, ep) }, modifier = Modifier.fillMaxWidth()) { Text("تشغيل") }
+                        NumberStepper("الموسم", season) { season = it }
+                        Spacer(Modifier.height(10.dp))
+                        NumberStepper("الحلقة", ep) { ep = it }
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = { vm.resolveEpisode(item, season, ep) }, modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("تشغيل") }
                     }
                 }
             }
         }
+    }
+}
+
+/* ---------------- Subtitle settings ---------------- */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun SubtitleSettingsScreen(style: SubStyle, onChange: (SubStyle) -> Unit, onBack: () -> Unit) {
+    val colors = listOf(
+        0xFFFFFFFF to "أبيض", 0xFFF5C518 to "أصفر", 0xFF7BE0C0 to "سماوي",
+        0xFF8BE04B to "أخضر", 0xFFFF8A80 to "أحمر", 0xFF000000 to "أسود"
     )
+    val fonts = listOf("افتراضي", "Serif", "Mono", "عريض")
+    val edges = listOf("بلا", "ظل", "حدود")
+    Scaffold(containerColor = Bg, topBar = {
+        TopAppBar(title = { Text("إعدادات الترجمة") },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowForward, "رجوع") } },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Surface1))
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            // preview
+            Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF222233)), Alignment.Center) {
+                Box(Modifier.background(Color(0f, 0f, 0f, style.bgOpacity / 100f), RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("مثال على الترجمة", color = Color(withAlphaL(style.textColor, style.textOpacity)),
+                        fontSize = style.sizeSp.sp, fontWeight = if (style.font == 3) FontWeight.Bold else FontWeight.Normal,
+                        fontFamily = when (style.font) { 1 -> FontFamily.Serif; 2 -> FontFamily.Monospace; else -> FontFamily.SansSerif })
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+
+            Text("الحجم: ${style.sizeSp}", fontWeight = FontWeight.Bold)
+            Slider(value = style.sizeSp.toFloat(), onValueChange = { onChange(style.copy(sizeSp = it.toInt())) },
+                valueRange = 12f..40f, colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple))
+
+            Text("اللون", fontWeight = FontWeight.Bold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                colors.forEach { (c, _) ->
+                    val sel = style.textColor == c
+                    Box(Modifier.size(38.dp).clip(CircleShape).background(Color(c))
+                        .then(if (sel) Modifier.padding(0.dp) else Modifier)
+                        .clickable { onChange(style.copy(textColor = c)) }, Alignment.Center) {
+                        if (sel) Icon(Icons.Default.Check, null, tint = if (c == 0xFF000000) Color.White else Color.Black)
+                    }
+                }
+            }
+
+            Text("شفافية النص: ${style.textOpacity}%", fontWeight = FontWeight.Bold)
+            Slider(value = style.textOpacity.toFloat(), onValueChange = { onChange(style.copy(textOpacity = it.toInt())) },
+                valueRange = 20f..100f, colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple))
+
+            Text("خلفية النص: ${style.bgOpacity}%", fontWeight = FontWeight.Bold)
+            Slider(value = style.bgOpacity.toFloat(), onValueChange = { onChange(style.copy(bgOpacity = it.toInt())) },
+                valueRange = 0f..100f, colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple))
+
+            Text("الحواف / الظل", fontWeight = FontWeight.Bold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                edges.forEachIndexed { i, label -> FilterChip(selected = style.edge == i,
+                    onClick = { onChange(style.copy(edge = i)) }, label = { Text(label) }) }
+            }
+
+            Text("الخط", fontWeight = FontWeight.Bold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                fonts.forEachIndexed { i, label -> FilterChip(selected = style.font == i,
+                    onClick = { onChange(style.copy(font = i)) }, label = { Text(label) }) }
+            }
+            Spacer(Modifier.height(24.dp))
+            Text("تُطبّق على التشغيل القادم.", color = TextSec, fontSize = 12.sp)
+        }
+    }
+}
+
+private fun withAlphaL(argb: Long, opacityPct: Int): Long {
+    val a = (opacityPct.coerceIn(0, 100) * 255 / 100).toLong()
+    return (a shl 24) or (argb and 0x00FFFFFF)
 }
 
 @Composable

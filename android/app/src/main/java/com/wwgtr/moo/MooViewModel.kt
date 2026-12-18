@@ -34,20 +34,38 @@ data class MooUi(
     val episodePicker: SearchItem? = null,
     val episodeSeasons: List<SeasonInfo> = emptyList(),
     val episodeLoading: Boolean = false,
-    val playReady: PlayResolved? = null
+    val playReady: PlayResolved? = null,
+    val continueWatching: List<WatchEntry> = emptyList(),
+    val subStyle: SubStyle = SubStyle()
 )
 
 class MooViewModel(app: Application) : AndroidViewModel(app) {
     private val client = MovieBoxClient()
     private val prefs = app.getSharedPreferences("moo", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
-    private val _ui = MutableStateFlow(MooUi(history = loadHistory(), favorites = loadFavorites()))
+    private val app = app
+    private val _ui = MutableStateFlow(MooUi(
+        history = loadHistory(), favorites = loadFavorites(),
+        continueWatching = Store.history(app), subStyle = Store.subStyle(app)
+    ))
     val ui: StateFlow<MooUi> = _ui.asStateFlow()
     private var suggestJob: Job? = null
 
     init { loadHome() }
 
-    fun selectTab(t: Tab) { _ui.value = _ui.value.copy(tab = t) }
+    fun selectTab(t: Tab) {
+        if (t == Tab.HOME) refreshContinue()
+        _ui.value = _ui.value.copy(tab = t)
+    }
+
+    fun refreshContinue() { _ui.value = _ui.value.copy(continueWatching = Store.history(app)) }
+
+    fun updateSubStyle(s: SubStyle) { Store.saveSubStyle(app, s); _ui.value = _ui.value.copy(subStyle = s) }
+
+    fun resumeEntry(e: WatchEntry) {
+        val item = e.toItem()
+        doResolve(item, e.se, e.ep)
+    }
     fun setCategory(c: String) { _ui.value = _ui.value.copy(category = c) }
 
     private fun loadHome() {
@@ -115,7 +133,14 @@ class MooViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess { r ->
                     if (r.streams.isEmpty())
                         _ui.value = _ui.value.copy(resolving = null, error = if (item.isTv) "ما حصّل رابط للحلقة" else "ما حصّل رابط تشغيل")
-                    else _ui.value = _ui.value.copy(resolving = null, playReady = r)
+                    else {
+                        PlaybackHolder.subjectId = item.subjectId
+                        PlaybackHolder.title = if (item.isTv) "${item.title} - م$season ح$episode" else item.title
+                        PlaybackHolder.cover = item.cover
+                        PlaybackHolder.subjectType = item.subjectType
+                        PlaybackHolder.se = season; PlaybackHolder.ep = episode
+                        _ui.value = _ui.value.copy(resolving = null, playReady = r)
+                    }
                 }
                 .onFailure { _ui.value = _ui.value.copy(resolving = null, error = it.message ?: "فشل الحلّ") }
         }
