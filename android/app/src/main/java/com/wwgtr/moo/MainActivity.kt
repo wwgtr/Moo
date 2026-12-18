@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,44 +112,40 @@ private fun MooApp(vm: MooViewModel = viewModel()) {
                 }
                 // results
                 ui.results.isNotEmpty() -> PosterGrid(ui.results) { vm.resolve(it) }
-                // idle → history + home
+                // idle → history + home (lazy grid for performance)
                 else -> {
-                    LazyColumn(Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                         if (ui.history.isNotEmpty()) {
-                            item {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.History, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("عمليات البحث", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = { vm.clearHistory() }) { Text("مسح") }
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    ui.history.forEach { h ->
-                                        AssistChip(onClick = { vm.search(h) }, label = { Text(h) },
-                                            trailingIcon = {
-                                                Icon(Icons.Default.Close, "حذف", Modifier.size(16.dp).clickable { vm.removeHistory(h) })
-                                            })
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Column {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.History, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("عمليات البحث", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { vm.clearHistory() }) { Text("مسح") }
                                     }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                            }
-                        }
-                        if (ui.home.isNotEmpty()) {
-                            item { Text("شاهد اليوم", fontWeight = FontWeight.Bold, fontSize = 18.sp,
-                                color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(vertical = 6.dp)) }
-                            item {
-                                // inline grid via chunked rows
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ui.home.chunked(3).forEach { row ->
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            row.forEach { item ->
-                                                Box(Modifier.weight(1f)) { PosterCard(item) { vm.resolve(item) } }
-                                            }
-                                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        ui.history.forEach { h ->
+                                            AssistChip(onClick = { vm.search(h) }, label = { Text(h) },
+                                                trailingIcon = { Icon(Icons.Default.Close, "حذف",
+                                                    Modifier.size(16.dp).clickable { vm.removeHistory(h) }) })
                                         }
                                     }
                                 }
                             }
+                        }
+                        if (ui.home.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Text("شاهد اليوم", fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                                    color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 6.dp))
+                            }
+                            items(ui.home, key = { it.subjectId }) { item -> PosterCard(item) { vm.resolve(item) } }
                         }
                     }
                 }
@@ -167,29 +164,13 @@ private fun MooApp(vm: MooViewModel = viewModel()) {
 
     ui.episodePicker?.let { item -> EpisodePickerDialog(item, ui, vm) }
 
-    ui.playReady?.let { r ->
-        AlertDialog(
-            onDismissRequest = { vm.clearPlay() }, confirmButton = {},
-            dismissButton = { TextButton(onClick = { vm.clearPlay() }) { Text("إغلاق") } },
-            title = { Text(r.title, maxLines = 2) },
-            text = {
-                Column {
-                    Text("${r.subtitles.size} ترجمة متوفّرة", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    r.streams.forEachIndexed { i, s ->
-                        ListItem(
-                            headlineContent = { Text(s.resolutionLabel) },
-                            supportingContent = { Text(buildString { append(s.format); s.sizeBytes?.let { append(" · ${it/(1024*1024)} MB") } }) },
-                            leadingContent = { Icon(Icons.Default.PlayArrow, null) },
-                            modifier = Modifier.clickable {
-                                PlaybackHolder.resolved = r; PlaybackHolder.streamIndex = i
-                                vm.clearPlay(); ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
-                            }
-                        )
-                    }
-                }
-            }
-        )
+    // launch the player directly; quality is chosen inside the player
+    LaunchedEffect(ui.playReady) {
+        val r = ui.playReady ?: return@LaunchedEffect
+        PlaybackHolder.resolved = r
+        PlaybackHolder.streamIndex = 0   // best quality (sorted desc); user can switch in-player
+        ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
+        vm.clearPlay()
     }
 }
 
@@ -213,24 +194,31 @@ private fun EpisodePickerDialog(item: SearchItem, ui: MooUi, vm: MooViewModel) {
                         val seasons = ui.episodeSeasons
                         val cur = seasons.firstOrNull { it.season == season } ?: seasons.first()
                         if (seasons.size > 1) {
-                            Text("الموسم", fontWeight = FontWeight.Bold)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("المواسم", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 seasons.forEach { s ->
                                     FilterChip(selected = s.season == cur.season,
-                                        onClick = { season = s.season }, label = { Text("${s.season}") })
+                                        onClick = { season = s.season },
+                                        label = { Text("موسم ${s.season}") })
                                 }
                             }
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(14.dp))
                         }
-                        Text("الحلقة (${cur.episodes.size})", fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        LazyVerticalGrid(columns = GridCells.Adaptive(56.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.heightIn(max = 300.dp)) {
+                        Text("الحلقات · ${cur.episodes.size}", fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.secondary)
+                        Spacer(Modifier.height(8.dp))
+                        LazyVerticalGrid(columns = GridCells.Adaptive(54.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.heightIn(max = 320.dp)) {
                             items(cur.episodes) { ep ->
-                                OutlinedButton(onClick = { vm.resolveEpisode(item, cur.season, ep) },
-                                    contentPadding = PaddingValues(4.dp)) { Text("$ep") }
+                                FilledTonalButton(
+                                    onClick = { vm.resolveEpisode(item, cur.season, ep) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier.height(48.dp)
+                                ) { Text("$ep", fontWeight = FontWeight.Bold) }
                             }
                         }
                     }

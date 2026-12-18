@@ -205,7 +205,7 @@ class MovieBoxClient {
         val found = LinkedHashMap<String, SearchItem>()
         collectSubjects(resp) { toItem(it)?.let { s -> found.putIfAbsent(s.subjectId, s) } }
         OperationLog.add(LogLevel.INFO, "home: ${found.size} titles", "")
-        return found.values.toList()
+        return found.values.take(180)
     }
 
     /** season-info -> list of seasons with their episode numbers (best-effort). */
@@ -286,7 +286,11 @@ class MovieBoxClient {
                 headers = headers,
                 isDash = isDash
             )
-        }.sortedByDescending { it.resolutionLabel.removeSuffix("p").toIntOrNull() ?: 0 }
+        }.sortedWith(
+            // DASH first (adaptive, more reliable here), then by resolution desc
+            compareByDescending<StreamOption> { it.isDash }
+                .thenByDescending { it.resolutionLabel.removeSuffix("p").toIntOrNull() ?: 0 }
+        )
 
         // subtitles from the first stream's resourceId
         val resourceId = streamsArr.firstOrNull()?.let { (it as? JsonObject)?.pick("id")?.primContent() }
