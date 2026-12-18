@@ -102,7 +102,9 @@ class MovieBoxClient {
             val headers = Signing.buildSignedHeaders(method, url, body, authToken, userAgent, clientInfo, spoofedIp)
             val rb = Request.Builder().url(url)
             for ((k, v) in headers) rb.header(k, v)
-            if (method == "POST") rb.post((body ?: "").toRequestBody(JSON_MEDIA)) else rb.get()
+            // IMPORTANT: send as bytes, not String — String.toRequestBody appends
+            // "; charset=utf-8" to Content-Type, which breaks the signature ("application/json").
+            if (method == "POST") rb.post((body ?: "").toByteArray().toRequestBody(JSON_MEDIA)) else rb.get()
             val t0 = System.currentTimeMillis()
             OperationLog.add(LogLevel.REQ, "$method $pathOnly", "host: ${host.removePrefix("https://")}" +
                 (if (authToken != null) "  (auth)" else "  (no-auth)"))
