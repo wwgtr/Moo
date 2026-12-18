@@ -192,6 +192,12 @@ private fun LogScreen(onBack: () -> Unit) {
                 TextButton(onClick = {
                     ctx.startActivity(Intent.createChooser(OperationLog.exportIntent(ctx), "مشاركة السجل"))
                 }) { Text("مشاركة") }
+                TextButton(onClick = {
+                    val name = "Moo-log-${System.currentTimeMillis()}.txt"
+                    val ok = CrashLogger.writeToDownloads(ctx, name, OperationLog.fullText())
+                    OperationLog.add(if (ok) LogLevel.INFO else LogLevel.ERROR,
+                        if (ok) "حُفظ بالتنزيلات: Download/Moo/$name" else "فشل الحفظ بالتنزيلات")
+                }) { Text("تنزيل") }
                 TextButton(onClick = { OperationLog.clear() }) { Text("مسح") }
             }
         ) }
